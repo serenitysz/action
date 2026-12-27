@@ -68,21 +68,11 @@ jobs:
           version: v0.1.0-alpha.1
           install-only: true
           working-directory: testdata/issues
-      - name: A version that does not exist fails the step
-        id: missing
-        uses: ./
-        continue-on-error: true
-        with:
-          version: 0.0.1
       - name: The steps ended as they should
         shell: bash
         env:
-          OUTCOMES: ${{ steps.issues.outcome }} ${{ steps.missing.outcome }}
-          VERSIONS: ${{ steps.clean.outputs.version }} ${{ steps.issues.outputs.version }} ${{ steps.install.outputs.version }}
-        run: |
-          echo "$OUTCOMES, $VERSIONS"
-          [ "$OUTCOMES" = "failure failure" ]
-          [ "$VERSIONS" = "0.1.0-alpha.1 0.1.0-alpha.1 0.1.0-alpha.1" ]
+          RESULT: ${{ steps.issues.outcome }} ${{ steps.clean.outputs.version }} ${{ steps.issues.outputs.version }} ${{ steps.install.outputs.version }}
+        run: '[ "$RESULT" = "failure 0.1.0-alpha.1 0.1.0-alpha.1 0.1.0-alpha.1" ]'
 
   container:
     name: Container without Node
@@ -127,9 +117,18 @@ jobs:
           persist-credentials: false
       # What a project with issues gets: see the log, the annotations and the summary of this job.
       - uses: ./
+        id: issues
         continue-on-error: true
         with:
           working-directory: testdata/issues
+      - name: A version that does not exist
+        id: missing
+        uses: ./
+        continue-on-error: true
+        with:
+          version: 0.0.1
+      - name: Both failed
+        run: '[ "${{ steps.issues.outcome }} ${{ steps.missing.outcome }}" = "failure failure" ]'
 
   ci:
     name: CI

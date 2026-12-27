@@ -87,7 +87,8 @@ steps:
 
 ## Cache
 
-Leave it off. Getting the cache from GitHub takes longer than checking most repositories.
+Leave it off, unless a check takes more than two seconds. Getting the results of the last run from GitHub takes about
+0.6 seconds, saving the new ones about 0.8, and most repositories are checked in less than that.
 
 ## License
 
