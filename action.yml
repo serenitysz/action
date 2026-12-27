@@ -1,0 +1,33 @@
+name: Serenity Lint
+description: Check Go code with Serenity, an ultra fast linter
+author: serenitysz
+
+branding:
+  icon: check-circle
+  color: purple
+
+inputs:
+  version:
+    description: >-
+      The version of Serenity, such as 0.1.0, or latest. Without it, the version comes from go.mod, or else from
+      the $schema of serenity.json, or else it is the latest one.
+  args:
+    description: The arguments of serenity.
+    default: check ./...
+  working-directory:
+    description: The folder to run serenity in, from the root of the repository.
+    default: .
+  install-only:
+    description: Install serenity for the next steps, and do not run it.
+    default: "false"
+  cache:
+    description: Keep the results of serenity for the next runs. It takes longer than the check of most repositories.
+    default: "false"
+
+outputs:
+  version:
+    description: The version of Serenity that was installed, such as 0.1.0.
+
+runs:
+  using: node24
+  main: main.mjs
