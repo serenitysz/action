@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    name: Types and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  action:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+          - windows-latest
+          - windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version of go.mod, and no issues
+        id: clean
+        uses: ./
+        with:
+          working-directory: testdata/clean
+      - name: The binary is in the PATH
+        shell: bash
+        run: '[ "$(serenity --version)" = "serenity version ${{ steps.clean.outputs.version }}" ]'
+      - name: Issues fail the step
+        id: issues
+        uses: ./
+        continue-on-error: true
+        with:
+          working-directory: testdata/issues
+          args: check -f concise ./...
+      - name: Another version, only installed
+        id: install
+        uses: ./
+        with:
+          version: v0.1.0-alpha.1
+          install-only: true
+          working-directory: testdata/issues
+      - name: The steps ended as they should
+        shell: bash
+        env:
+          RESULT: ${{ steps.issues.outcome }} ${{ steps.clean.outputs.version }} ${{ steps.issues.outputs.version }} ${{ steps.install.outputs.version }}
+        run: '[ "$RESULT" = "failure 0.1.0-alpha.1 0.1.0-alpha.1 0.1.0-alpha.1" ]'
+
+  container:
+    name: Container without Node
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    container: golang:1.27-alpine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          working-directory: testdata/clean
+
+  cache:
+    name: Cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          working-directory: testdata/clean
+          cache: true
+      - run: rm -r "$RUNNER_TEMP/serenity-cache"
+      - uses: ./
+        with:
+          working-directory: testdata/clean
+          cache: true
+      - name: The second check got the results of the first
+        run: ls "$RUNNER_TEMP"/serenity-cache/*.idx
+
+  report:
+    name: Report
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # What a project with issues gets: see the log, the annotations and the summary of this job.
+      - uses: ./
+        id: issues
+        continue-on-error: true
+        with:
+          working-directory: testdata/issues
+      - name: A version that does not exist
+        id: missing
+        uses: ./
+        continue-on-error: true
+        with:
+          version: 0.0.1
+      - name: Both failed
+        run: '[ "${{ steps.issues.outcome }} ${{ steps.missing.outcome }}" = "failure failure" ]'
+
+  ci:
+    name: CI
+    if: always()
+    needs: [code, action, container, cache, report]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: '[ "$RESULTS" = "success success success success success" ]'
