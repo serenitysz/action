@@ -199,6 +199,71 @@ export async function install(version) {
 }
 
 /**
+ * Finds what the issues of a run are new since, and gets the history up to there, which actions/checkout
+ * leaves out. It returns nothing for an event that brings no code, such as schedule.
+ * @param {string} folder
+ * @param {NodeJS.ProcessEnv} variables
+ * @param {string} [base] the branch that others start from, when it is not the default one
+ * @returns {string | undefined} a commit or a branch
+ */
+export function newSince(folder, variables, base) {
+	const settings = { ...variables, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+
+	/** @param {string[]} args */
+	const run = (...args) => spawnSync("git", args, { cwd: folder, env: settings, encoding: "utf8" });
+
+	/** @param {string[]} args */
+	const git = (...args) => {
+		const { status, error, stdout, stderr } = run(...args);
+		if (status !== 0) {
+			throw new Error(`only-new needs git and the repository: ${error?.message ?? stderr.trim()}`);
+		}
+
+		return stdout.trim();
+	};
+
+	const event = JSON.parse(fs.readFileSync(env("GITHUB_EVENT_PATH"), "utf8"));
+	const head = git("rev-parse", "HEAD");
+	let since = "";
+
+	if (event.pull_request) {
+		// GitHub tests a merge of its own. Its first parent is the branch that the code goes into.
+		const [, into, merged] = git("cat-file", "commit", head).match(/^parent (.*)\nparent (.*)$/m) ?? [];
+		since = merged === event.pull_request.head.sha ? (into ?? "") : event.pull_request.base.sha;
+	} else if (event.merge_group) {
+		since = event.merge_group.base_sha;
+	} else if (event.before) {
+		base ??= `origin/${event.repository.default_branch}`;
+
+		// In a branch that others start from, only the push is new. A new branch has zeros before it.
+		const shared = base === `origin/${env("GITHUB_REF_NAME")}` || env("GITHUB_REF_PROTECTED") === "true";
+		since = shared && /[^0]/.test(event.before) ? event.before : base;
+	} else {
+		return;
+	}
+
+	// Git also cuts what there is at the depth that it gets, so it only grows. The last one is for no limit.
+	const now = Number(git("rev-list", "--count", "--first-parent", "--max-count=1000", head));
+
+	for (const depth of [2, 50, 1000, 2 ** 31 - 1].filter((depth) => depth > now)) {
+		// When the history is cut on the way, what the two have in common can be older than it really is.
+		const { status: unknown, stdout: between } = run("log", "--format=%D", `${since}...${head}`);
+		const isWhole = !unknown && !between.includes("grafted");
+		if (isWhole || run("merge-base", "--is-ancestor", since, head).status === 0) {
+			break;
+		}
+
+		const wanted = [head, since.replace(/^origin\//, "")];
+		const { status, stderr } = run("fetch", "--quiet", "--no-tags", "--no-filter", `--depth=${depth}`, "origin", ...wanted);
+		if (status !== 0) {
+			throw new Error(`only-new could not get the history: set fetch-depth: 0 in actions/checkout\n${stderr.trim()}`);
+		}
+	}
+
+	return since;
+}
+
+/**
  * Calls the cache of GitHub, as actions/cache does.
  * @param {string} method
  * @param {object} body
@@ -279,7 +344,7 @@ async function withCache(folder, version, run) {
 async function main() {
 	http.setGlobalProxyFromEnv?.();
 
-	const [installOnly, cached] = [isOn("install-only"), isOn("cache")];
+	const [installOnly, onlyNew, cached] = [isOn("install-only"), isOn("only-new"), isOn("cache")];
 	const root = path.resolve(env("GITHUB_WORKSPACE"));
 	const folder = path.resolve(root, input("working-directory"));
 	if (!fs.existsSync(folder)) {
@@ -313,10 +378,28 @@ async function main() {
 
 	const args = splitArgs(input("args"));
 	const cache = path.join(env("RUNNER_TEMP"), "serenity-cache");
+	const dependsOn = [version, folder, ...args].join("\n");
 	const variables = { ...process.env };
 
 	if (!env("NO_COLOR")) {
 		variables.FORCE_COLOR ??= "1";
+	}
+
+	if (onlyNew) {
+		// In a container the files are of another user, whom git does not trust.
+		const n = Number(env("GIT_CONFIG_COUNT"));
+		variables.GIT_CONFIG_COUNT = `${n + 1}`;
+		variables[`GIT_CONFIG_KEY_${n}`] = "safe.directory";
+		variables[`GIT_CONFIG_VALUE_${n}`] = "*";
+
+		const { stdout } = spawnSync(binary, ["config", "-f", "json"], { cwd: folder, encoding: "utf8" });
+		const since = newSince(folder, variables, JSON.parse(stdout || "{}").git?.base);
+
+		if (since) {
+			args.push(`--since=${since}`);
+		} else {
+			console.log(`A ${env("GITHUB_EVENT_NAME")} event brings no code, so this is about all the issues`);
+		}
 	}
 
 	const run = () => {
@@ -335,7 +418,7 @@ async function main() {
 	}
 
 	variables.SERENITY_CACHE_DIR = cache;
-	await withCache(cache, [version, folder, ...args].join("\n"), run);
+	await withCache(cache, dependsOn, run);
 }
 
 if (import.meta.main) {

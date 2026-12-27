@@ -72,7 +72,7 @@ jobs:
         shell: bash
         env:
           RESULT: ${{ steps.issues.outcome }} ${{ steps.clean.outputs.version }} ${{ steps.issues.outputs.version }} ${{ steps.install.outputs.version }}
-        run: '[ "$RESULT" = "failure 0.1.0-alpha.1 0.1.0-alpha.1 0.1.0-alpha.1" ]'
+        run: '[ "$RESULT" = "failure 0.1.0-alpha.2 0.1.0-alpha.2 0.1.0-alpha.1" ]'
 
   container:
     name: Container without Node
@@ -86,6 +86,44 @@ jobs:
       - uses: ./
         with:
           working-directory: testdata/clean
+
+  only-new:
+    name: Only new issues (${{ matrix.container || matrix.os }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: ubuntu-latest
+            container: golang:1.27 # its files are of another user
+          - os: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: testdata/issues
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The issues that are there do not fail the step
+        uses: ./
+        with:
+          working-directory: testdata/issues
+          only-new: true
+      - run: sed 's/func Read/func Again/' internal/store/store.go > internal/store/again.go
+      - name: New ones do
+        id: new
+        uses: ./
+        continue-on-error: true
+        with:
+          working-directory: testdata/issues
+          args: check -f concise=new.txt ./...
+          only-new: true
+      - name: There is nothing about the others
+        run: 'cat new.txt; [ "${{ steps.new.outcome }} $(grep -c again.go new.txt) $(wc -l < new.txt)" = "failure 4 4" ]'
 
   cache:
     name: Cache
@@ -133,10 +171,10 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [code, action, container, cache, report]
+    needs: [code, action, container, only-new, cache, report]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: '[ "$RESULTS" = "success success success success success" ]'
+        run: '[ "$RESULTS" = "success success success success success success" ]'
