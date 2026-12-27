@@ -14,6 +14,9 @@ inputs:
   args:
     description: The arguments of serenity.
     default: check ./...
+  only-new:
+    description: Report only the issues that the pull request or the push adds.
+    default: "false"
   working-directory:
     description: The folder to run serenity in, from the root of the repository.
     default: .
